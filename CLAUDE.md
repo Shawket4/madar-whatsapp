@@ -3,7 +3,17 @@
 ## Madar brain: keep it current (owner rule, 2026-12-18)
 The Madar brain vault (`~/ClaudeProjects/madar-brain` on the Linux box, `~/madar-brain` on the Mac; start at `00 Home.md`)
 is Claude's shared memory for Madar across sessions and machines. **Updating it is part of done, in every session.**
-- **Before work:** read the relevant `Features/`, `Decisions/` and `Repos/` notes and the code map instead of re-deriving.
+- **Look it up in the brain before searching the code.** In any Madar repo, orient from the vault first instead of
+  spending tokens on broad file searches:
+  - the `Features/` note for the area;
+  - `Code maps/<repo> code map.md` (modules, hubs, schema);
+  - `Reference/`: the API index with each handler's file:line, the Schema index, env vars and dashboard screens;
+  - `Setup/mq <repo> explain "<symbol>"` for where a symbol lives;
+  - `Decisions/` and `Repos/` for why things are the way they are.
+
+  Then open the exact files it points to and confirm there: the code wins over a note. Use grep only for "who calls X"
+  (the graph misses calls) or when the brain has no answer, and write back what you found so the next session doesn't
+  search again.
 - **After work that ships, changes behaviour, or settles a decision**, in the same session and before you report done:
   - update the `Features/` note(s): what changed, the new rules, the traps. Set `verified` to today only for what you
     checked against the code or a live system;
