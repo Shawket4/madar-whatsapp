@@ -166,7 +166,11 @@ func routes(mgr *Manager, authToken string) http.Handler {
 	mux.HandleFunc("POST /sessions/{name}/logout", func(w http.ResponseWriter, r *http.Request) {
 		name := r.PathValue("name")
 		if err := mgr.Logout(r.Context(), name); err != nil {
-			writeErr(w, http.StatusBadRequest, err)
+			status := http.StatusBadRequest
+			if errors.Is(err, ErrLogoutFailed) {
+				status = http.StatusBadGateway
+			}
+			writeErr(w, status, err)
 			return
 		}
 		writeJSON(w, http.StatusOK, map[string]any{"name": name, "logged_out": true})
