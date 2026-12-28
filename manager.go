@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"sync"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/mdp/qrterminal/v3"
@@ -25,6 +26,7 @@ var (
 	ErrAmbiguousSession = errors.New("no session specified and a default could not be chosen")
 	ErrNotLoggedIn      = errors.New("session is not logged in")
 	ErrSessionExists    = errors.New("session already exists")
+	ErrLogoutFailed     = errors.New("WhatsApp did not unlink the number")
 )
 
 // Client is one WhatsApp connection (one phone number / linked device).
@@ -114,14 +116,36 @@ func (m *Manager) restoreAll(ctx context.Context) error {
 		m.mu.Lock()
 		m.clients[name] = c
 		m.mu.Unlock()
-		go func(c *Client) {
-			if err := c.WA.Connect(); err != nil {
-				m.log.Errorf("reconnect %s: %v", c.Name, err)
-			}
-		}(c)
+		go m.connectUntilUp(ctx, c)
 		m.log.Infof("restored session %q (%s)", name, jid)
 	}
 	return nil
+}
+
+// connectUntilUp makes a restored session's first connection, trying again
+// while there is no network: auto-reconnect only acts once a connection has
+// been made.
+func (m *Manager) connectUntilUp(ctx context.Context, c *Client) {
+	wait := 2 * time.Second
+	for {
+		err := c.WA.Connect()
+		if err == nil || errors.Is(err, whatsmeow.ErrAlreadyConnected) {
+			if cur, ok := m.Get(c.Name); !ok || cur != c {
+				c.WA.Disconnect() // unlinked while connecting
+			}
+			return
+		}
+		m.log.Errorf("reconnect %s: %v (trying again in %s)", c.Name, err, wait)
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(wait):
+		}
+		if cur, ok := m.Get(c.Name); !ok || cur != c {
+			return
+		}
+		wait = min(wait*2, time.Minute)
+	}
 }
 
 func (m *Manager) newClient(name string, device *store.Device) *Client {
@@ -146,13 +170,13 @@ func (m *Manager) newClient(name string, device *store.Device) *Client {
 func (m *Manager) Pair(ctx context.Context, name string) (*Client, error) {
 	m.mu.Lock()
 	if existing, ok := m.clients[name]; ok {
-		m.mu.Unlock()
-		if existing.WA.IsLoggedIn() {
+		// A linked number that is still connecting is kept, not thrown away.
+		if existing.WA.IsLoggedIn() || existing.WA.Store.ID != nil {
+			m.mu.Unlock()
 			return existing, ErrSessionExists
 		}
 		// A half-paired session lingering — drop it and start fresh.
 		m.removeLocked(name)
-		m.mu.Lock()
 	}
 	device := m.container.NewDevice()
 	c := m.newClient(name, device)
@@ -280,14 +304,14 @@ func (m *Manager) Logout(ctx context.Context, name string) error {
 	}
 	if c.WA.IsLoggedIn() {
 		if err := c.WA.Logout(ctx); err != nil {
-			m.log.Warnf("logout %s: %v", name, err)
+			return fmt.Errorf("%w: %v", ErrLogoutFailed, err)
 		}
 	}
 	m.forget(name)
 	return nil
 }
 
-// forget disconnects and removes a session from memory + metadata.
+// forget disconnects and removes a session from memory, metadata and the store.
 func (m *Manager) forget(name string) {
 	m.mu.Lock()
 	m.removeLocked(name)
@@ -297,6 +321,13 @@ func (m *Manager) forget(name string) {
 func (m *Manager) removeLocked(name string) {
 	if c, ok := m.clients[name]; ok {
 		c.WA.Disconnect()
+		// Left in the store, the device would come back at the next start
+		// under its phone number, where nobody can see or unlink it.
+		if c.WA.Store.ID != nil {
+			if err := c.WA.Store.Delete(context.Background()); err != nil {
+				m.log.Warnf("delete device %s: %v", name, err)
+			}
+		}
 		delete(m.clients, name)
 	}
 	for jid, n := range m.names {
